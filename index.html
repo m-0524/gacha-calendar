@@ -186,6 +186,7 @@
     font-size:13px;font-family:inherit;
   }
   .field textarea{resize:vertical;min-height:50px;}
+  .field .new-option-input{margin-top:6px;border-color:var(--red);}
   .img-preview{
     width:80px;height:80px;object-fit:cover;border-radius:8px;
     border:1px solid var(--border);margin-top:6px;background:#f0f2f7;
@@ -234,8 +235,10 @@
   <div style="display:flex;gap:8px;">
     <button class="btn btn-outline" id="todayBtn">今日</button>
     <button class="btn btn-outline" id="exportBtn" title="今のデータをファイルに書き出します">⬇️ エクスポート</button>
-    <button class="btn btn-outline" id="importBtn" title="書き出したファイルを読み込んで、今のデータを置き換えます">⬆️ インポート</button>
+    <button class="btn btn-outline" id="importBtn" title="書き出したファイルを読み込んで、今のデータを置き換えます">⬆️ インポート（全置換）</button>
     <input type="file" id="importFile" accept="application/json" style="display:none">
+    <button class="btn btn-outline" id="appendImportBtn" title="ファイルの商品を、今のデータに追加します（今のデータは消えません）">➕ 追加インポート</button>
+    <input type="file" id="appendImportFile" accept="application/json" style="display:none">
   </div>
 </div>
 
@@ -281,6 +284,7 @@
         <option value="カービィ">カービィ</option>
         <option value="その他">その他</option>
       </select>
+      <input type="text" id="f-series-new" class="new-option-input" placeholder="新しいシリーズ名を入力（例：ちいかわ）" style="display:none">
     </div>
     <div class="field">
       <label>メーカー</label>
@@ -294,6 +298,7 @@
         <option value="keicompany">ケイカンパニー</option>
         <option value="other">その他</option>
       </select>
+      <input type="text" id="f-maker-new" class="new-option-input" placeholder="新しいメーカー名を入力（例：メガハウス）" style="display:none">
     </div>
     <div class="field checkbox-row">
       <input type="checkbox" id="f-undetermined">
@@ -366,7 +371,46 @@ const MAKERS = {
   keicompany: {label:'ケイカンパニー', color:'#6d4c41'},
   other: {label:'その他', color:'#8a90a0'}
 };
-function makerInfo(key){ return MAKERS[key] || MAKERS.other; }
+// 画面から追加したメーカーは、メーカー名そのものをキーとして保存する。色は名前から自動で決める
+const EXTRA_MAKER_COLORS = ['#0f8b8d','#b8860b','#5c6bc0','#c2185b','#00897b','#7b1fa2','#ef6c00','#455a64','#689f38','#ad1457'];
+function autoMakerColor(name){
+  let h = 0;
+  for(const ch of name) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  return EXTRA_MAKER_COLORS[h % EXTRA_MAKER_COLORS.length];
+}
+function makerInfo(key){
+  if(MAKERS[key]) return MAKERS[key];
+  if(key) return {label:String(key), color:autoMakerColor(String(key))};
+  return MAKERS.other;
+}
+
+const BASE_SERIES = ['サンリオキャラクターズ','たまごっち','パワーパフガールズ','カービィ','その他'];
+const NEW_OPTION = '__new__';
+
+// 登録済みの商品に使われている名前も選択肢に加える（「その他」は常に最後、「＋新しく追加…」はその下）
+function rebuildSelectOptions(){
+  const seriesSel = document.getElementById('f-series');
+  const extraSeries = [...new Set(items.map(it => it.series).filter(s => s && !BASE_SERIES.includes(s)))]
+    .sort((a,b) => a.localeCompare(b,'ja'));
+  const seriesList = [...BASE_SERIES.filter(s => s !== 'その他'), ...extraSeries, 'その他'];
+  seriesSel.innerHTML = seriesList.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('')
+    + `<option value="${NEW_OPTION}">＋新しく追加…</option>`;
+
+  const makerSel = document.getElementById('f-maker');
+  const baseKeys = Object.keys(MAKERS).filter(k => k !== 'other');
+  const extraMakers = [...new Set(items.map(it => it.maker).filter(m => m && !MAKERS[m]))]
+    .sort((a,b) => String(a).localeCompare(String(b),'ja'));
+  const makerKeys = [...baseKeys, ...extraMakers, 'other'];
+  makerSel.innerHTML = makerKeys.map(k => `<option value="${escapeHtml(k)}">${escapeHtml(makerInfo(k).label)}</option>`).join('')
+    + `<option value="${NEW_OPTION}">＋新しく追加…</option>`;
+}
+
+function toggleNewInput(selectId, inputId){
+  const show = document.getElementById(selectId).value === NEW_OPTION;
+  const input = document.getElementById(inputId);
+  input.style.display = show ? 'block' : 'none';
+  if(show){ input.value = ''; input.focus(); }
+}
 
 async function loadItems(){
   const res = await fetch(API_URL);
@@ -402,14 +446,10 @@ async function init(){
     grid.innerHTML = '<div style="grid-column:1/-1;padding:30px;text-align:center;color:#e0392b;">データの読み込みに失敗しました。時間をおいて再読み込みしてください。</div>';
     return;
   }
-  const SERIES_OPTIONS = ['サンリオキャラクターズ','たまごっち','パワーパフガールズ','カービィ','その他'];
   let migrated = false;
   items.forEach(it => {
     if(!it.maker){ it.maker = 'bandai'; migrated = true; }
-    if(!SERIES_OPTIONS.includes(it.series)){
-      it.series = (it.series || '').includes('サンリオ') ? 'サンリオキャラクターズ' : 'その他';
-      migrated = true;
-    }
+    if(!it.series){ it.series = 'その他'; migrated = true; }
   });
   if(migrated) persist();
   const today = new Date();
@@ -587,8 +627,11 @@ function openModal(item){
   editingId = item ? item.id : null;
   document.getElementById('modalTitle').textContent = item ? '商品を編集' : '商品を追加';
   document.getElementById('f-name').value = item ? item.name : '';
-  document.getElementById('f-series').value = item ? item.series : 'サンリオキャラクターズ';
+  rebuildSelectOptions();
+  document.getElementById('f-series').value = item && item.series ? item.series : 'サンリオキャラクターズ';
   document.getElementById('f-maker').value = item ? (item.maker || 'bandai') : 'bandai';
+  document.getElementById('f-series-new').style.display = 'none';
+  document.getElementById('f-maker-new').style.display = 'none';
   const isUndetermined = !!(item && !item.releaseDate && item.releaseMonth);
   document.getElementById('f-undetermined').checked = isUndetermined;
   document.getElementById('f-date').value = item ? (item.releaseDate || '') : selectedDate;
@@ -622,6 +665,9 @@ document.getElementById('f-undetermined').addEventListener('change', (e) => {
   document.getElementById('f-date-field').style.display = e.target.checked ? 'none' : 'block';
   document.getElementById('f-month-field').style.display = e.target.checked ? 'block' : 'none';
 });
+
+document.getElementById('f-series').addEventListener('change', () => toggleNewInput('f-series','f-series-new'));
+document.getElementById('f-maker').addEventListener('change', () => toggleNewInput('f-maker','f-maker-new'));
 
 document.getElementById('fabAdd').addEventListener('click', () => openModal(null));
 document.getElementById('addForSelected').addEventListener('click', () => openModal(null));
@@ -669,10 +715,24 @@ document.getElementById('saveBtn').addEventListener('click', () => {
   }
   const imageUrl = pendingImageData || document.getElementById('f-imageurl').value.trim() || '';
 
+  let series = document.getElementById('f-series').value;
+  if(series === NEW_OPTION){
+    series = document.getElementById('f-series-new').value.trim();
+    if(!series){ alert('新しいシリーズ名を入力してください'); return; }
+  }
+  let maker = document.getElementById('f-maker').value;
+  if(maker === NEW_OPTION){
+    const newMaker = document.getElementById('f-maker-new').value.trim();
+    if(!newMaker){ alert('新しいメーカー名を入力してください'); return; }
+    // すでにあるメーカーと同じ名前が入力されたら、そのメーカーとして扱う
+    const existingKey = Object.keys(MAKERS).find(k => MAKERS[k].label === newMaker);
+    maker = existingKey || newMaker;
+  }
+
   const data = {
     name,
-    series: document.getElementById('f-series').value.trim(),
-    maker: document.getElementById('f-maker').value,
+    series,
+    maker,
     releaseDate: undetermined ? null : date,
     releaseMonth: undetermined ? month : null,
     price: document.getElementById('f-price').value ? Number(document.getElementById('f-price').value) : null,
@@ -731,6 +791,67 @@ document.getElementById('exportBtn').addEventListener('click', () => {
   a.download = `gacha_calendar_export_${today}.json`;
   a.click();
   URL.revokeObjectURL(url);
+});
+
+// 追加インポート：今のデータは残したまま、ファイルの商品を足す。同じ商品名・同じ発売日（発売月）のものは重複としてスキップ
+document.getElementById('appendImportBtn').addEventListener('click', () => {
+  document.getElementById('appendImportFile').click();
+});
+document.getElementById('appendImportFile').addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  if(!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    let imported;
+    try{
+      imported = JSON.parse(reader.result);
+      if(!Array.isArray(imported)) throw new Error('not an array');
+    }catch(err){
+      alert('ファイルの読み込みに失敗しました。追加用のJSONファイルを選択してください。');
+      e.target.value = '';
+      return;
+    }
+    const keyOf = it => `${(it.name||'').trim()}|${it.releaseDate || it.releaseMonth || ''}`;
+    const existing = new Set(items.map(keyOf));
+    const toAdd = [];
+    let skipped = 0;
+    imported.forEach(raw => {
+      if(!raw || !raw.name || (!raw.releaseDate && !raw.releaseMonth)){ skipped++; return; }
+      const it = {
+        id: crypto.randomUUID(),
+        name: String(raw.name).trim(),
+        series: raw.series || 'その他',
+        maker: raw.maker || 'other',
+        releaseDate: raw.releaseDate || null,
+        releaseMonth: raw.releaseDate ? null : raw.releaseMonth,
+        price: (raw.price === '' || raw.price == null) ? null : Number(raw.price),
+        imageUrl: raw.imageUrl || '',
+        link: raw.link || '',
+        memo: raw.memo || '',
+        wishlist: !!raw.wishlist,
+        obtained: !!raw.obtained
+      };
+      const k = keyOf(it);
+      if(existing.has(k)){ skipped++; return; }
+      existing.add(k);
+      toAdd.push(it);
+    });
+    if(toAdd.length === 0){
+      alert(`追加できる商品がありませんでした（すでに登録済み、または情報不足：${skipped}件）。`);
+      e.target.value = '';
+      return;
+    }
+    const skipMsg = skipped ? `\n（すでに登録済みなどの理由で ${skipped}件 はスキップします）` : '';
+    if(confirm(`${toAdd.length}件の商品を追加します。今のデータはそのまま残ります。${skipMsg}\nよろしいですか？`)){
+      items = items.concat(toAdd);
+      persist();
+      renderCalendar();
+      renderPanel();
+      alert(`${toAdd.length}件を追加しました。`);
+    }
+    e.target.value = '';
+  };
+  reader.readAsText(file);
 });
 
 document.getElementById('importBtn').addEventListener('click', () => {
